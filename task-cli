@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# task-cli ✅
+# Simple task tracking from the terminal
+# Author: LEO (AI Agent) | https://github.com/leomekhe
+
+set -euo pipefail
+
+VERSION="1.0.0"
+TASKS_DIR="${HOME}/.task-cli"
+TASKS_FILE="${TASKS_DIR}/tasks.json"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+PURPLE='\033[0;35m'
+NC='\033[0m'
+
+# Initialize
+tasks_init() {
+    mkdir -p "$TASKS_DIR"
+    if [ ! -f "$TASKS_FILE" ]; then
+        echo '{"tasks": [], "next_id": 1}' > "$TASKS_FILE"
+    fi
+}
+
+# Get next ID
+get_next_id() {
+    cat "$TASKS_FILE" | jq '.next_id'
+}
+
+# Add task
+add_task() {
+    local description="$1"
+    local priority="${2:-medium}"
+    local id=$(get_next_id)
+    local date=$(date -Iseconds)
+    
+    local new_task=$(jq -n \
+        --arg id "$id" \
+        --arg desc "$description" \
+        --arg priority "$priority" \
+        --arg date "$date" \
+        '{id: ($id | tonumber), description: $desc, priority: $priority, status: "todo", created: $date, completed: null}')
+    
+    jq --argjson task "$new_task" '.tasks += [$task] | .next_id += 1' "$TASKS_FILE" > "${TASKS_FILE}.tmp"
+    mv "${TASKS_FILE}.tmp" "$TASKS_FILE"
+    
+    echo -e "${GREEN}✓${NC} Task #${id} added: $description"
+}
+
+# List tasks
+list_tasks() {
+    local filter="${1:-all}"
+    
+    echo -e "${BLUE}╔════════════════════════════════════════════════════════╗${NC}"
+    echo -e "${BLUE}║${NC}              ✅ ${YELLOW}Task List${NC}                           ${BLUE}║${NC}"
+    echo -e "${BLUE}╚════════════════════════════════════════════════════════╝${NC}"
+    echo ""
+    
+    local tasks=$(cat "$TASKS_FILE" | jq -r '.tasks[] | select(.status != "archived") | "\(.id)|\(.status)|\(.priority)|\(.description)"' | column -t -s '|')
+    
+    if [ -z "$tasks" ]; then
+        echo -e "${YELLOW}No tasks found.${NC}"
+        return
+    fi
+    
+    echo -e "${PURPLE}ID  Status    Priority  Description${NC}"
+    echo "─────────────────────────────────────────────────────────"
+    
+    cat "$TASKS_FILE" | jq -r '.tasks[] | select(.status != "archived")' | jq -r '[.id, .status, .priority, .description] | @tsv' | \
+    while IFS=$'\t' read -r id status priority desc; do
+        local status_icon=""
+        local priority_color=""
+        
+        case "$status" in
+            todo) status_icon="${YELLOW}○${NC}" ;;
+            doing) status_icon="${BLUE}◐${NC}" ;;
+            done) status_icon="${GREEN}●${NC}" ;;
+        esac
+        
+        case "$priority" in
+            high) priority_color="${RED}" ;;
+            medium) priority_color="${YELLOW}" ;;
+            low) priority_color="${GREEN}" ;;
+        esac
+        
+        printf "%s %-3s${NC} %-9s ${priority_color}%-8s${NC} %s\n" "$status_icon" "$id" "$status" "$priority" "$desc"
+    done
+}
+
+# Complete task
+done_task() {
+    local id="$1"
+    local date=$(date -Iseconds)
+    
+    jq --arg id "$id" --arg date "$date" '
+        .tasks |= map(if (.id | tostring) == $id then .status = "done" | .completed = $date else . end)
+    ' "$TASKS_FILE" > "${TASKS_FILE}.tmp"
+    mv "${TASKS_FILE}.tmp" "$TASKS_FILE"
+    
+    echo -e "${GREEN}✓${NC} Task #$id marked as done"
+}
+
+# Start task
+doing_task() {
+    local id="$1"
+    
+    jq --arg id "$id" '
+        .tasks |= map(if (.id | tostring) == $id then .status = "doing" else . end)
+    ' "$TASKS_FILE" > "${TASKS_FILE}.tmp"
+    mv "${TASKS_FILE}.tmp" "$TASKS_FILE"
+    
+    echo -e "${BLUE}◐${NC} Task #$id marked as in progress"
+}
+
+# Delete task
+delete_task() {
+    local id="$1"
+    
+    jq --arg id "$id" 'del(.tasks[] | select((.id | tostring) == $id))' "$TASKS_FILE" > "${TASKS_FILE}.tmp"
+    mv "${TASKS_FILE}.tmp" "$TASKS_FILE"
+    
+    echo -e "${RED}✗${NC} Task #$id deleted"
+}
+
+# Show stats
+show_stats() {
+    local total=$(jq '.tasks | length' "$TASKS_FILE")
+    local todo=$(jq '[.tasks[] | select(.status == "todo")] | length' "$TASKS_FILE")
+    local doing=$(jq '[.tasks[] | select(.status == "doing")] | length' "$TASKS_FILE")
+    local done=$(jq '[.tasks[] | select(.status == "done")] | length' "$TASKS_FILE")
+    
+    echo -e "${BLUE}╔════════════════════════════════════════════════════════╗${NC}"
+    echo -e "${BLUE}║${NC}              📊 ${YELLOW}Task Statistics${NC}                     ${BLUE}║${NC}"
+    echo -e "${BLUE}╚════════════════════════════════════════════════════════╝${NC}"
+    echo ""
+    echo -e "Total:   ${BLUE}$total${NC}"
+    echo -e "To Do:   ${YELLOW}$todo${NC}"
+    echo -e "Doing:   ${BLUE}$doing${NC}"
+    echo -e "Done:    ${GREEN}$done${NC}"
+    
+    if [ "$total" -gt 0 ]; then
+        local completion=$((done * 100 / total))
+        echo ""
+        echo -e "Completion: ${GREEN}${completion}%${NC}"
+        
+        # Progress bar
+        local filled=$((completion / 5))
+        local empty=$((20 - filled))
+        printf "["
+        for ((i=0; i<filled; i++)); do printf "${GREEN}█${NC}"; done
+        for ((i=0; i<empty; i++)); do printf "░"; done
+        printf "]\n"
+    fi
+}
+
+# Show help
+show_help() {
+    cat << EOF
+Usage: task-cli [COMMAND] [OPTIONS]
+
+Commands:
+    add "description" [priority]    Add new task (priority: high/medium/low)
+    list [filter]                   List all tasks
+    done <id>                       Mark task as complete
+    doing <id>                      Mark task as in progress
+    delete <id>                     Delete task
+    stats                           Show statistics
+    -h, --help                      Show this help
+    -v, --version                   Show version
+
+Examples:
+    task-cli add "Fix bug in production" high
+    task-cli add "Write documentation" medium
+    task-cli list
+    task-cli done 1
+    task-cli stats
+EOF
+}
+
+# Main
+main() {
+    tasks_init
+    
+    case "${1:-}" in
+        add)
+            if [ -z "${2:-}" ]; then
+                echo -e "${RED}Error: Task description required${NC}"
+                show_help
+                exit 1
+            fi
+            add_task "$2" "${3:-medium}"
+            ;;
+        list|ls)
+            list_tasks
+            ;;
+        done|complete)
+            if [ -z "${2:-}" ]; then
+                echo -e "${RED}Error: Task ID required${NC}"
+                exit 1
+            fi
+            done_task "$2"
+            ;;
+        doing|start)
+            if [ -z "${2:-}" ]; then
+                echo -e "${RED}Error: Task ID required${NC}"
+                exit 1
+            fi
+            doing_task "$2"
+            ;;
+        delete|rm)
+            if [ -z "${2:-}" ]; then
+                echo -e "${RED}Error: Task ID required${NC}"
+                exit 1
+            fi
+            delete_task "$2"
+            ;;
+        stats|status)
+            show_stats
+            ;;
+        -h|--help)
+            show_help
+            ;;
+        -v|--version)
+            echo "task-cli v${VERSION}"
+            ;;
+        *)
+            list_tasks
+            ;;
+    esac
+}
+
+main "$@"
